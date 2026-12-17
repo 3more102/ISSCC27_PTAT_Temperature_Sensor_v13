@@ -1,15 +1,51 @@
 #!/usr/bin/env python3
 """Fail-closed integrity check for retained SKY130 run-221 evidence."""
 from __future__ import annotations
-import csv, hashlib, json, math
+import csv, hashlib, io, json, math, tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+ARCHIVE_PATH = ROOT.parents[2] / "evidence" / "sky130_evidence_run221.tar.gz"
+ARCHIVE_SHA256 = "c465eebe3f0483cae686b1d89d2c9cd0f3f9d7df4b64914aefea743df2f3eb01"
+SOURCE_FIELDS = ("generated_utc", "ngspice_version", "model_sha256", "pdk_sources")
 K_OVER_Q = 1.380649e-23 / 1.602176634e-19
 TEMPS = [-40.0, -20.0, 0.0, 25.0, 50.0, 75.0, 100.0, 125.0]
 
 class AuditError(RuntimeError):
     pass
+
+def verify_archived_evidence(manifest: dict) -> None:
+    """Bind the promoted CSVs and simulator provenance to retained run 221."""
+    try:
+        payload = ARCHIVE_PATH.read_bytes()
+    except OSError as exc:
+        raise AuditError(f"cannot read retained run-221 archive: {exc}") from exc
+    if hashlib.sha256(payload).hexdigest() != ARCHIVE_SHA256:
+        raise AuditError("retained run-221 archive SHA-256 mismatch")
+
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as archive:
+        def archived_file(name: str) -> bytes:
+            entry = archive.getmember(f"./results/{name}")
+            if not entry.isfile():
+                raise AuditError(f"{name}: expected a regular archived file")
+            stream = archive.extractfile(entry)
+            if stream is None:
+                raise AuditError(f"{name}: unreadable archived file")
+            with stream:
+                return stream.read()
+
+        source = json.loads(archived_file("sky130_ci_manifest.json"))
+        for key in SOURCE_FIELDS:
+            if manifest.get(key) != source[key]:
+                raise AuditError(f"{key}: does not match archived run-221")
+
+        for mode in ("ideal", "mirror"):
+            for corner in ("tt", "ff", "ss"):
+                name = f"ptat_{mode}_{corner}.csv"
+                promoted = ROOT / "results" / "sky130_ci" / name
+                if promoted.read_bytes() != archived_file(name):
+                    raise AuditError(f"{name}: does not match archived run-221")
+
 
 def canonical_hash(path: Path) -> str:
     obj = json.loads(path.read_text(encoding="utf-8"))
@@ -91,6 +127,7 @@ def audit() -> dict:
         raise AuditError("manifest design_hash_match is not true")
     if manifest.get("corners") != ["tt","ff","ss"] or [float(x) for x in manifest.get("temperature_c",[])] != TEMPS:
         raise AuditError("manifest sweep definition changed")
+    verify_archived_evidence(manifest)
     ratio = float(design["current_density_ratio"])
     vdd = float(design["nominal_characterization_seed"]["vdd_v"])
     headroom_min = float(design["headroom_guardband_v_min"])
@@ -114,7 +151,7 @@ def audit() -> dict:
 if __name__ == "__main__":
     try:
         r = audit()
-    except (AuditError, KeyError, ValueError, json.JSONDecodeError) as exc:
+    except (AuditError, KeyError, OSError, ValueError, tarfile.TarError) as exc:
         print(f"EVIDENCE AUDIT: FAIL\n{exc}")
         raise SystemExit(1)
     print("EVIDENCE AUDIT: PASS")
