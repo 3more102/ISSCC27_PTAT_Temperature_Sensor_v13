@@ -42,7 +42,7 @@ From `ISSCC27/submitted_notebooks/ptat_temp_sensor/` run:
 python evidence_audit.py
 ```
 
-The audit recomputes the promoted SKY130 metrics directly from retained CSVs and verifies them against the manifest and design seed. GitHub Actions runs the same check on pull requests and pushes.
+The audit checks the retained run-221 archive SHA-256, compares the six promoted sweep CSVs byte-for-byte with their archived counterparts, and verifies the simulator provenance fields. It also independently recomputes the promoted metrics and checks the manifest and design seed. GitHub Actions runs the audit on pull requests and pushes. To replay the archive-integrity regression tests from the repository root, run `python -m unittest discover -s tests -v`.
 
 ## Retained-PDK calibration result
 
